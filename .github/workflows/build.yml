@@ -30,9 +30,10 @@ jobs:
           set -e
           mkdir -p cmd/npl/daemon
           cp cmd/tailscaled/*.go cmd/npl/daemon/
-          sed -i 's/^package main$/package daemon/' cmd/npl/daemon/*.go
-          sed -i 's/^func main()/func Run()/' cmd/npl/daemon/*.go
-          grep -rq '^func Run()' cmd/npl/daemon/ || { echo "main() rename failed"; ls -la cmd/npl/daemon; exit 1; }
+          sed -i -E 's/^package[[:space:]]+main\b.*/package daemon/' cmd/npl/daemon/*.go
+          sed -i -E 's/^func[[:space:]]+main\(\)/func Run()/' cmd/npl/daemon/*.go
+          if grep -rq '^package main' cmd/npl/daemon/; then echo "package rename failed"; grep -rn '^package' cmd/npl/daemon/; exit 1; fi
+          if ! grep -rq '^func Run()' cmd/npl/daemon/; then echo "main() rename failed"; exit 1; fi
 
       - name: fetch wintun
         run: |
@@ -64,7 +65,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: npl-${{ github.run_number }}
+          tag_name: npl-${{ run.number || github.run_number }}
           name: npl ${{ github.run_number }}
           make_latest: true
           files: |
