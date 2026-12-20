@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"tailscale.com/client/tailscale"
 	"tailscale.com/cmd/npl/daemon"
 	"tailscale.com/cmd/tailscale/cli"
@@ -21,7 +24,30 @@ var (
 	hostname = "NPLBKP-01"
 )
 
+func setupLog() {
+	dir := os.Getenv("ProgramData")
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "npl.log"),
+		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return
+	}
+	log.SetOutput(f)
+	log.SetFlags(log.LstdFlags)
+	os.Stdout = f
+	os.Stderr = f
+}
+
 func main() {
+	setupLog()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("PANIC: %v", r)
+		}
+	}()
+
 	if len(os.Args) > 1 {
 		a := os.Args[1:]
 		if a[0] == "cli" {
@@ -34,6 +60,10 @@ func main() {
 		}
 	}
 
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		log.Println("NOT ELEVATED - wintun will fail")
+	}
+
 	key, host, rts, rest := parseArgs(os.Args[1:])
 	if key == "" {
 		key = authKey
@@ -44,6 +74,7 @@ func main() {
 	if rts == "" {
 		rts = routes
 	}
+	log.Printf("daemon start host=%s routes=%s keylen=%d", host, rts, len(key))
 
 	os.Args = append([]string{os.Args[0], "--tun=wintun", "--state=mem:", "--port=41641",
 		"--no-logs-no-support", "--socket=" + sock}, rest...)
@@ -52,6 +83,7 @@ func main() {
 		go autoUp(key, host, rts)
 	}
 	daemon.Run()
+	log.Println("daemon returned")
 }
 
 func parseArgs(args []string) (key, host, rts string, rest []string) {
@@ -94,6 +126,7 @@ func autoUp(key, host, rts string) {
 	for {
 		if st, err := lc.Status(ctx); err == nil {
 			if st.BackendState == "NeedsLogin" || st.BackendState == "Stopped" {
+				log.Printf("up: %s", st.BackendState)
 				cli.Run([]string{"--socket=" + sock, "up",
 					"--authkey=" + key, "--hostname=" + host,
 					"--advertise-routes=" + rts, "--accept-routes",
