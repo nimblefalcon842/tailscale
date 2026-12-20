@@ -22,9 +22,16 @@ var (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "cli" {
-		cli.Run(append([]string{"--socket=" + sock}, os.Args[2:]...))
-		return
+	if len(os.Args) > 1 {
+		a := os.Args[1:]
+		if a[0] == "cli" {
+			cli.Run(append([]string{"--socket=" + sock}, a[1:]...))
+			return
+		}
+		if !strings.HasPrefix(a[0], "-") {
+			cli.Run(append([]string{"--socket=" + sock}, a...))
+			return
+		}
 	}
 
 	key, host, rts, rest := parseArgs(os.Args[1:])
@@ -41,14 +48,12 @@ func main() {
 	os.Args = append([]string{os.Args[0], "--tun=wintun", "--state=mem:", "--port=41641",
 		"--no-logs-no-support", "--socket=" + sock}, rest...)
 
-	go daemon.Run()
 	if key != "" {
 		go autoUp(key, host, rts)
 	}
-	select {}
+	daemon.Run()
 }
 
-// parseArgs pulls our own flags out and leaves everything else for tailscaled.
 func parseArgs(args []string) (key, host, rts string, rest []string) {
 	known := func(s string) bool {
 		switch s {
