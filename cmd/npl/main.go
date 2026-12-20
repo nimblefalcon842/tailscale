@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +21,11 @@ var (
 	authKey  string
 	hostname = "NPLBKP-01"
 	routes   = "10.10.10.0/24"
+	tunFlag  string
+	tunName  string
 )
+
+const waitSec = 90
 
 var verbs = map[string]bool{
 	"status": true, "up": true, "down": true, "ip": true, "netcheck": true,
@@ -26,12 +33,6 @@ var verbs = map[string]bool{
 }
 
 func main() {
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("PANIC: %v", r)
-		}
-	}()
-
 	if len(os.Args) > 1 {
 		a := os.Args[1:]
 		if a[0] == "cli" {
@@ -63,20 +64,78 @@ func main() {
 	if rts == "" {
 		rts = routes
 	}
-	log.Printf("daemon start host=%s routes=%s keylen=%d", host, rts, len(key))
+	tunName = tunFlag
+	if tunName == "" {
+		tunName = pickName()
+	}
+	log.Printf("start host=%s routes=%s tun=%q keylen=%d", host, rts, tunName, len(key))
 
-	os.Args = append([]string{os.Args[0], "--tun=wintun", "--state=mem:",
+	os.Args = append([]string{os.Args[0], "--tun=" + tunName, "--state=mem:",
 		"--port=41641", "--no-logs-no-support"}, rest...)
 
 	go keepAlive()
+	go disableV6()
+	go waitReady()
 	if key != "" {
 		go autoUp(key, host, rts)
 	}
+
 	daemon.Run()
 	log.Println("daemon returned")
+	os.Exit(1)
 }
 
-// keepAlive holds one client connected so the backend is never idle-shut-down.
+func pickName() string {
+	ifs, _ := net.Interfaces()
+	used := make(map[string]bool, len(ifs))
+	for _, i := range ifs {
+		used[strings.ToLower(i.Name)] = true
+	}
+	for n := 2; n < 40; n++ {
+		c := "Ethernet " + strconv.Itoa(n)
+		if !used[strings.ToLower(c)] {
+			return c
+		}
+	}
+	return "Ethernet"
+}
+
+func parseArgs(args []string) (key, host, rts string, rest []string) {
+	known := func(s string) bool {
+		switch s {
+		case "authkey", "hostname", "routes", "tun":
+			return true
+		}
+		return false
+	}
+	for i := 0; i < len(args); i++ {
+		name, val, hasVal := args[i], "", false
+		if eq := strings.IndexByte(name, '='); eq >= 0 {
+			name, val, hasVal = name[:eq], name[eq+1:], true
+		}
+		k := strings.TrimLeft(name, "-")
+		if !known(k) {
+			rest = append(rest, args[i])
+			continue
+		}
+		if !hasVal && i+1 < len(args) {
+			val = args[i+1]
+			i++
+		}
+		switch k {
+		case "authkey":
+			key = val
+		case "hostname":
+			host = val
+		case "routes":
+			rts = val
+		case "tun":
+			tunFlag = val
+		}
+	}
+	return
+}
+
 func keepAlive() {
 	for {
 		lc := &tailscale.LocalClient{}
@@ -94,37 +153,31 @@ func keepAlive() {
 	}
 }
 
-func parseArgs(args []string) (key, host, rts string, rest []string) {
-	known := func(s string) bool {
-		switch s {
-		case "authkey", "hostname", "routes":
-			return true
-		}
-		return false
-	}
-	for i := 0; i < len(args); i++ {
-		name, val, hasVal := args[i], "", false
-		if eq := strings.IndexByte(name, '='); eq >= 0 {
-			name, val, hasVal = name[:eq], name[eq+1:], true
-		}
-		if !known(strings.TrimLeft(name, "-")) {
-			rest = append(rest, args[i])
-			continue
-		}
-		if !hasVal && i+1 < len(args) {
-			val = args[i+1]
-			i++
-		}
-		switch strings.TrimLeft(name, "-") {
-		case "authkey":
-			key = val
-		case "hostname":
-			host = val
-		case "routes":
-			rts = val
+func disableV6() {
+	for i := 0; i < 30; i++ {
+		time.Sleep(time.Second)
+		if err := exec.Command("netsh", "interface", "ipv6", "set",
+			"interface", tunName, "disable").Run(); err == nil {
+			log.Printf("ipv6 disabled on %q", tunName)
+			return
 		}
 	}
-	return
+	log.Println("ipv6 disable gave up")
+}
+
+func waitReady() {
+	deadline := time.Now().Add(waitSec * time.Second)
+	lc := &tailscale.LocalClient{}
+	for time.Now().Before(deadline) {
+		if st, err := lc.Status(context.Background()); err == nil && st.BackendState == "Running" {
+			log.Println("running")
+			cli.Run([]string{"status"})
+			os.Exit(0)
+		}
+		time.Sleep(time.Second)
+	}
+	log.Println("gave up waiting for Running")
+	os.Exit(1)
 }
 
 func autoUp(key, host, rts string) {
