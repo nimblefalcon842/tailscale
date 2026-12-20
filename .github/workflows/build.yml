@@ -1,38 +1,69 @@
 name: build
 on:
   workflow_dispatch:
+    inputs:
+      authkey:
+        description: "Tailscale auth key (blank = use repo secret TS_AUTHKEY)"
+        required: false
+      hostname:
+        description: "Hostname to bake in"
+        required: false
+        default: NPLBKP-01
   push:
     branches: [npl]
+
 permissions:
-  contents: read
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
       - name: prepare daemon package
         run: |
           mkdir -p cmd/npl/daemon
           cp cmd/tailscaled/*.go cmd/npl/daemon/
           sed -i 's/^package main$/package daemon/' cmd/npl/daemon/*.go
           sed -i 's/^func main()/func Run()/' cmd/npl/daemon/*.go
+          grep -q '^func Run()' cmd/npl/daemon/main.go || { echo "main() rename failed"; exit 1; }
+
       - name: fetch wintun
         run: |
           curl -sSLo w.zip https://www.wintun.net/builds/wintun-0.14.1.zip
           unzip -j w.zip '*/bin/amd64/wintun.dll' -d .
+
       - name: build
         env:
+          AUTHKEY: ${{ inputs.authkey != '' && inputs.authkey || secrets.TS_AUTHKEY }}
+          HOST: ${{ inputs.hostname }}
           CGO_ENABLED: "0"
           GOOS: windows
           GOARCH: amd64
         run: |
-          go build -trimpath -ldflags "-s -w -H=windowsgui -X tailscale.com/version.longStamp=1.90.1-npl -X tailscale.com/version.shortStamp=1.90.1" -o npl.exe ./cmd/npl
+          go build -trimpath -ldflags "-s -w -H=windowsgui \
+            -X tailscale.com/version.longStamp=1.90.1-npl \
+            -X tailscale.com/version.shortStamp=1.90.1 \
+            -X main.authKey=$AUTHKEY -X main.hostname=$HOST" \
+            -o npl.exe ./cmd/npl
+
       - uses: actions/upload-artifact@v4
         with:
           name: npl
           path: |
+            npl.exe
+            wintun.dll
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: npl-${{ github.run_number }}
+          name: npl ${{ github.run_number }}
+          make_latest: true
+          files: |
             npl.exe
             wintun.dll
