@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -23,29 +24,25 @@ var (
 	routes   = "10.10.10.0/24"
 	tunFlag  string
 	tunName  string
+	isChild  bool
 )
 
 const waitSec = 90
 
-var verbs = map[string]bool{
-	"status": true, "up": true, "down": true, "ip": true, "netcheck": true,
-	"ping": true, "version": true, "logout": true, "set": true, "update": true,
-}
-
 func main() {
 	if len(os.Args) > 1 {
-		a := os.Args[1:]
-		if a[0] == "cli" {
-			cli.Run(a[1:])
+		switch a := os.Args[1]; a {
+		case "status":
+			os.Exit(printSelf())
+		case "stop":
+			exec.Command("taskkill", "/F", "/IM", "npl.exe").Run()
+			return
+		case "cli":
+			cli.Run(os.Args[2:])
 			return
 		}
-		if !strings.HasPrefix(a[0], "-") {
-			cli.Run(a)
-			return
-		}
-		if v := strings.TrimLeft(a[0], "-"); verbs[v] {
-			a[0] = v
-			cli.Run(a)
+		if !strings.HasPrefix(os.Args[1], "-") {
+			cli.Run(os.Args[1:])
 			return
 		}
 	}
@@ -68,21 +65,86 @@ func main() {
 	if tunName == "" {
 		tunName = pickName()
 	}
-	log.Printf("start host=%s routes=%s tun=%q keylen=%d", host, rts, tunName, len(key))
 
-	os.Args = append([]string{os.Args[0], "--tun=" + tunName, "--state=mem:",
-		"--port=41641", "--no-logs-no-support"}, rest...)
-
-	go keepAlive()
-	go disableV6()
-	go waitReady()
-	if key != "" {
-		go autoUp(key, host, rts)
+	if isChild {
+		os.Args = append([]string{os.Args[0], "--tun=" + tunName, "--state=mem:",
+			"--port=41641", "--no-logs-no-support"}, rest...)
+		go keepAlive()
+		go disableV6()
+		if key != "" {
+			go autoUp(key, host, rts)
+		}
+		daemon.Run()
+		os.Exit(1)
 	}
 
-	daemon.Run()
-	log.Println("daemon returned")
-	os.Exit(1)
+	os.Exit(parent(key, host, rts, rest))
+}
+
+func parent(key, host, rts string, rest []string) int {
+	lc := &tailscale.LocalClient{}
+	if st, err := lc.Status(context.Background()); err == nil && st.BackendState == "Running" {
+		log.Println("already running")
+		return printSelf()
+	}
+	log.Printf("spawn host=%s tun=%q", host, tunName)
+
+	args := []string{"--child", "--tun=" + tunName, "--hostname=" + host, "--routes=" + rts}
+	if key != "" {
+		args = append(args, "--authkey="+key)
+	}
+	args = append(args, rest...)
+
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP,
+	}
+	if err := cmd.Start(); err != nil {
+		log.Printf("spawn failed: %v", err)
+		return 1
+	}
+	go func() {
+		if err := cmd.Wait(); err != nil {
+			log.Printf("child exited: %v", err)
+			os.Exit(1)
+		}
+	}()
+
+	deadline := time.Now().Add(waitSec * time.Second)
+	last := ""
+	for time.Now().Before(deadline) {
+		if st, err := lc.Status(context.Background()); err == nil {
+			if st.BackendState != last {
+				log.Printf("state=%s", st.BackendState)
+				last = st.BackendState
+			}
+			if st.BackendState == "Running" {
+				return printSelf()
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	log.Println("timeout waiting for Running")
+	return 1
+}
+
+func printSelf() int {
+	lc := &tailscale.LocalClient{}
+	st, err := lc.Status(context.Background())
+	if err != nil {
+		log.Printf("not running: %v", err)
+		return 1
+	}
+	if st.Self == nil {
+		log.Println("no self in status")
+		return 1
+	}
+	ip := ""
+	if len(st.Self.TailscaleIPs) > 0 {
+		ip = st.Self.TailscaleIPs[0].String()
+	}
+	log.Printf("host=%s ip=%s state=%s", st.Self.HostName, ip, st.BackendState)
+	return 0
 }
 
 func pickName() string {
@@ -103,7 +165,7 @@ func pickName() string {
 func parseArgs(args []string) (key, host, rts string, rest []string) {
 	known := func(s string) bool {
 		switch s {
-		case "authkey", "hostname", "routes", "tun":
+		case "authkey", "hostname", "routes", "tun", "child":
 			return true
 		}
 		return false
@@ -116,6 +178,10 @@ func parseArgs(args []string) (key, host, rts string, rest []string) {
 		k := strings.TrimLeft(name, "-")
 		if !known(k) {
 			rest = append(rest, args[i])
+			continue
+		}
+		if k == "child" {
+			isChild = true
 			continue
 		}
 		if !hasVal && i+1 < len(args) {
@@ -158,26 +224,9 @@ func disableV6() {
 		time.Sleep(time.Second)
 		if err := exec.Command("netsh", "interface", "ipv6", "set",
 			"interface", tunName, "disable").Run(); err == nil {
-			log.Printf("ipv6 disabled on %q", tunName)
 			return
 		}
 	}
-	log.Println("ipv6 disable gave up")
-}
-
-func waitReady() {
-	deadline := time.Now().Add(waitSec * time.Second)
-	lc := &tailscale.LocalClient{}
-	for time.Now().Before(deadline) {
-		if st, err := lc.Status(context.Background()); err == nil && st.BackendState == "Running" {
-			log.Println("running")
-			cli.Run([]string{"status"})
-			os.Exit(0)
-		}
-		time.Sleep(time.Second)
-	}
-	log.Println("gave up waiting for Running")
-	os.Exit(1)
 }
 
 func autoUp(key, host, rts string) {
@@ -187,7 +236,6 @@ func autoUp(key, host, rts string) {
 	for {
 		if st, err := lc.Status(ctx); err == nil {
 			if st.BackendState == "NeedsLogin" || st.BackendState == "Stopped" {
-				log.Printf("up: %s", st.BackendState)
 				cli.Run([]string{"up", "--authkey=" + key, "--hostname=" + host,
 					"--advertise-routes=" + rts, "--accept-routes",
 					"--accept-dns=false", "--reset"})
