@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"io"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -13,6 +11,7 @@ import (
 	"tailscale.com/client/tailscale"
 	"tailscale.com/cmd/npl/daemon"
 	"tailscale.com/cmd/tailscale/cli"
+	"tailscale.com/ipn"
 )
 
 var (
@@ -26,20 +25,7 @@ var verbs = map[string]bool{
 	"ping": true, "version": true, "logout": true, "set": true, "update": true,
 }
 
-func setupLog() {
-	dir := filepath.Join(os.Getenv("ProgramData"), "Tailscale")
-	os.MkdirAll(dir, 0755)
-	var w io.Writer = os.Stderr
-	if f, err := os.OpenFile(filepath.Join(dir, "npl.log"),
-		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
-		w = io.MultiWriter(f, os.Stdout)
-	}
-	log.SetOutput(w)
-	log.SetFlags(log.LstdFlags)
-}
-
 func main() {
-	setupLog()
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("PANIC: %v", r)
@@ -77,21 +63,35 @@ func main() {
 	if rts == "" {
 		rts = routes
 	}
-
-	dir := filepath.Join(os.Getenv("ProgramData"), "Tailscale")
-	os.MkdirAll(dir, 0755)
 	log.Printf("daemon start host=%s routes=%s keylen=%d", host, rts, len(key))
 
-	os.Args = append([]string{os.Args[0], "--tun=wintun",
-		"--state=" + filepath.Join(dir, "state"),
-		"--statedir=" + dir,
+	os.Args = append([]string{os.Args[0], "--tun=wintun", "--state=mem:",
 		"--port=41641", "--no-logs-no-support"}, rest...)
 
+	go keepAlive()
 	if key != "" {
 		go autoUp(key, host, rts)
 	}
 	daemon.Run()
 	log.Println("daemon returned")
+}
+
+// keepAlive holds one client connected so the backend is never idle-shut-down.
+func keepAlive() {
+	for {
+		lc := &tailscale.LocalClient{}
+		w, err := lc.WatchIPNBus(context.Background(), ipn.NotifyInitialState)
+		if err != nil {
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		for {
+			if _, err := w.Next(); err != nil {
+				break
+			}
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 func parseArgs(args []string) (key, host, rts string, rest []string) {
