@@ -50,23 +50,17 @@ jobs:
           GOARCH: amd64
         run: |
           set -e
-          go build -trimpath -ldflags "-s -w -H=windowsgui \
-            -X tailscale.com/version.longStamp=1.90.1-npl \
-            -X tailscale.com/version.shortStamp=1.90.1 \
-            -X main.authKey=$AUTHKEY -X main.hostname=$HOST" \
-            -o npl.exe ./cmd/npl
           go build -trimpath -ldflags "-s -w \
             -X tailscale.com/version.longStamp=1.90.1-npl \
             -X tailscale.com/version.shortStamp=1.90.1 \
             -X main.authKey=$AUTHKEY -X main.hostname=$HOST" \
-            -o npld.exe ./cmd/npl
+            -o npl.exe ./cmd/npl
 
       - uses: actions/upload-artifact@v4
         with:
           name: npl
           path: |
             npl.exe
-            npld.exe
             wintun.dll
 
       - uses: softprops/action-gh-release@v2
@@ -76,5 +70,4 @@ jobs:
           make_latest: true
           files: |
             npl.exe
-            npld.exe
             wintun.dll
