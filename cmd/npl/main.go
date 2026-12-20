@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -14,30 +15,33 @@ import (
 	"tailscale.com/cmd/tailscale/cli"
 )
 
-const (
-	sock = `\\.\pipe\ProtectedPrefix\Administrators\npl`
-	routes = "10.10.10.0/24"
-)
-
 var (
 	authKey  string
 	hostname = "NPLBKP-01"
+	routes   = "10.10.10.0/24"
 )
 
+var verbs = map[string]bool{
+	"status": true, "up": true, "down": true, "ip": true, "netcheck": true,
+	"ping": true, "version": true, "logout": true, "set": true, "update": true,
+}
+
 func setupLog() {
-	dir := os.Getenv("ProgramData")
-	if dir == "" {
-		dir = os.TempDir()
+	dir := filepath.Join(os.Getenv("ProgramData"), "Tailscale")
+	os.MkdirAll(dir, 0755)
+	var w io.Writer = os.Stderr
+	if f, err := os.OpenFile(filepath.Join(dir, "npl.log"),
+		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
+		w = f
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "npl.log"),
-		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
-	if err != nil {
-		return
+	if windows.AttachConsole(windows.ATTACH_PARENT_PROCESS) == nil {
+		if c, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0); err == nil {
+			w = io.MultiWriter(w, c)
+			os.Stdout, os.Stderr = c, c
+		}
 	}
-	log.SetOutput(f)
+	log.SetOutput(w)
 	log.SetFlags(log.LstdFlags)
-	os.Stdout = f
-	os.Stderr = f
 }
 
 func main() {
@@ -51,11 +55,16 @@ func main() {
 	if len(os.Args) > 1 {
 		a := os.Args[1:]
 		if a[0] == "cli" {
-			cli.Run(append([]string{"--socket=" + sock}, a[1:]...))
+			cli.Run(a[1:])
 			return
 		}
 		if !strings.HasPrefix(a[0], "-") {
-			cli.Run(append([]string{"--socket=" + sock}, a...))
+			cli.Run(a)
+			return
+		}
+		if v := strings.TrimLeft(a[0], "-"); verbs[v] {
+			a[0] = v
+			cli.Run(a)
 			return
 		}
 	}
@@ -74,10 +83,15 @@ func main() {
 	if rts == "" {
 		rts = routes
 	}
+
+	dir := filepath.Join(os.Getenv("ProgramData"), "Tailscale")
+	os.MkdirAll(dir, 0755)
 	log.Printf("daemon start host=%s routes=%s keylen=%d", host, rts, len(key))
 
-	os.Args = append([]string{os.Args[0], "--tun=wintun", "--state=mem:", "--port=41641",
-		"--no-logs-no-support", "--socket=" + sock}, rest...)
+	os.Args = append([]string{os.Args[0], "--tun=wintun",
+		"--state=" + filepath.Join(dir, "state"),
+		"--statedir=" + dir,
+		"--port=41641", "--no-logs-no-support"}, rest...)
 
 	if key != "" {
 		go autoUp(key, host, rts)
@@ -120,15 +134,14 @@ func parseArgs(args []string) (key, host, rts string, rest []string) {
 }
 
 func autoUp(key, host, rts string) {
-	lc := &tailscale.LocalClient{Socket: sock}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	lc := &tailscale.LocalClient{}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	for {
 		if st, err := lc.Status(ctx); err == nil {
 			if st.BackendState == "NeedsLogin" || st.BackendState == "Stopped" {
 				log.Printf("up: %s", st.BackendState)
-				cli.Run([]string{"--socket=" + sock, "up",
-					"--authkey=" + key, "--hostname=" + host,
+				cli.Run([]string{"up", "--authkey=" + key, "--hostname=" + host,
 					"--advertise-routes=" + rts, "--accept-routes",
 					"--accept-dns=false", "--reset"})
 			}
