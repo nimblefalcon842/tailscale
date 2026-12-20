@@ -27,14 +27,16 @@ jobs:
 
       - name: prepare daemon package
         run: |
+          set -e
           mkdir -p cmd/npl/daemon
           cp cmd/tailscaled/*.go cmd/npl/daemon/
           sed -i 's/^package main$/package daemon/' cmd/npl/daemon/*.go
           sed -i 's/^func main()/func Run()/' cmd/npl/daemon/*.go
-          grep -q '^func Run()' cmd/npl/daemon/main.go || { echo "main() rename failed"; exit 1; }
+          grep -rq '^func Run()' cmd/npl/daemon/ || { echo "main() rename failed"; ls -la cmd/npl/daemon; exit 1; }
 
       - name: fetch wintun
         run: |
+          set -e
           curl -sSLo w.zip https://www.wintun.net/builds/wintun-0.14.1.zip
           unzip -j w.zip '*/bin/amd64/wintun.dll' -d .
 
@@ -46,6 +48,7 @@ jobs:
           GOOS: windows
           GOARCH: amd64
         run: |
+          set -e
           go build -trimpath -ldflags "-s -w -H=windowsgui \
             -X tailscale.com/version.longStamp=1.90.1-npl \
             -X tailscale.com/version.shortStamp=1.90.1 \
