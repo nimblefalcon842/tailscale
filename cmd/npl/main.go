@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	sock   = `\\.\pipe\npl`
+	sock = `\\.\pipe\ProtectedPrefix\Administrators\npl`
 	routes = "10.10.10.0/24"
 )
 
