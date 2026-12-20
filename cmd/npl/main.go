@@ -32,13 +32,7 @@ func setupLog() {
 	var w io.Writer = os.Stderr
 	if f, err := os.OpenFile(filepath.Join(dir, "npl.log"),
 		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
-		w = f
-	}
-	if windows.AttachConsole(windows.ATTACH_PARENT_PROCESS) == nil {
-		if c, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0); err == nil {
-			w = io.MultiWriter(w, c)
-			os.Stdout, os.Stderr = c, c
-		}
+		w = io.MultiWriter(f, os.Stdout)
 	}
 	log.SetOutput(w)
 	log.SetFlags(log.LstdFlags)
