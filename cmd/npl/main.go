@@ -90,6 +90,13 @@ func parent(key, host, rts string, rest []string) int {
 		log.Println("already running")
 		return printSelf()
 	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		log.Printf("exe path: %v", err)
+		return 1
+	}
+
 	log.Printf("spawn host=%s tun=%q", host, tunName)
 
 	args := []string{"--child", "--tun=" + tunName, "--hostname=" + host, "--routes=" + rts}
@@ -98,7 +105,7 @@ func parent(key, host, rts string, rest []string) int {
 	}
 	args = append(args, rest...)
 
-	cmd := exec.Command(os.Args[0], args...)
+	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP,
 	}
