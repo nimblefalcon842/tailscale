@@ -31,7 +31,7 @@ const waitSec = 90
 
 func main() {
 	if len(os.Args) > 1 {
-		switch a := os.Args[1]; a {
+		switch os.Args[1] {
 		case "status":
 			os.Exit(printSelf())
 		case "stop":
@@ -45,10 +45,6 @@ func main() {
 			cli.Run(os.Args[1:])
 			return
 		}
-	}
-
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		log.Println("NOT ELEVATED - wintun will fail")
 	}
 
 	key, host, rts, rest := parseArgs(os.Args[1:])
@@ -67,6 +63,10 @@ func main() {
 	}
 
 	if isChild {
+		if n, err := os.OpenFile(os.DevNull, os.O_RDWR, 0); err == nil {
+			os.Stdout, os.Stderr = n, n
+			log.SetOutput(n)
+		}
 		os.Args = append([]string{os.Args[0], "--tun=" + tunName, "--state=mem:",
 			"--port=41641", "--no-logs-no-support"}, rest...)
 		go keepAlive()
@@ -78,6 +78,9 @@ func main() {
 		os.Exit(1)
 	}
 
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		log.Println("NOT ELEVATED - wintun will fail")
+	}
 	os.Exit(parent(key, host, rts, rest))
 }
 
@@ -111,7 +114,7 @@ func parent(key, host, rts string, rest []string) int {
 	}()
 
 	deadline := time.Now().Add(waitSec * time.Second)
-	last := ""
+	last, stable := "", 0
 	for time.Now().Before(deadline) {
 		if st, err := lc.Status(context.Background()); err == nil {
 			if st.BackendState != last {
@@ -119,7 +122,12 @@ func parent(key, host, rts string, rest []string) int {
 				last = st.BackendState
 			}
 			if st.BackendState == "Running" {
-				return printSelf()
+				stable++
+				if stable >= 3 {
+					return printSelf()
+				}
+			} else {
+				stable = 0
 			}
 		}
 		time.Sleep(time.Second)
